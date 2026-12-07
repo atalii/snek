@@ -1,5 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ExistentialQuantification #-}
 
 module Snek.Analysis (analyze, Problem (..)) where
 
@@ -12,7 +14,7 @@ import Snek.Ast
 import Snek.Util
 
 data Problem
-  = UnexpectedTopLevel Statement
+  = forall vs ve. (Show vs, Show ve) => UnexpectedTopLevel (Statement vs ve)
   | DefinedTwice Text
   | MismatchedReturn Text
   | ShouldReturn Text Ty
@@ -27,12 +29,10 @@ data Problem
   | NegationOf Ty
   | ClosuresUnimplemented
   | BadCall
-  deriving (Show)
+
+deriving instance Show Problem
 
 instance Exception Problem
-
--- We integrate return behavior into type checking, so this looks a little different as compared to Jim's.
-data ReturnBehavior = NoRet | CertainRet Ty | Possibly Ty
 
 type Defs = Map Text Ty
 
@@ -46,8 +46,8 @@ analyze p = leftToMaybe $ collectDefs p >>= typecheck p
 collectDefs :: Program -> Either Problem Defs
 collectDefs (Program stmts) = fromAList =<< mapM collectDefs' stmts
   where
-    collectDefs' :: Statement -> Either Problem (Text, Ty)
-    collectDefs' (Declare n t _) = Right (snd n, t)
+    collectDefs' :: Statement () () -> Either Problem (Text, Ty)
+    collectDefs' (Declare _ n t _) = Right (snd n, t)
     collectDefs' s = Left (UnexpectedTopLevel s)
 
     fromAList :: [(Text, Ty)] -> Either Problem Defs
@@ -55,132 +55,160 @@ collectDefs (Program stmts) = fromAList =<< mapM collectDefs' stmts
 
     prelude = insert "print" (FnArrow TyAny TyUnit) Data.Map.empty
 
-typecheck :: Program -> Defs -> Either Problem ()
-typecheck (Program stmts) delta = evalStateT (mapM_ (typecheckS delta) stmts) Data.Map.empty
+typecheck :: Program -> Defs -> Either Problem TypedProgram
+typecheck (Program stmts) delta = typecheckB delta Data.Map.empty stmts
 
-typecheckB :: Defs -> Symtab -> Block -> Either Problem ReturnBehavior
-typecheckB delta gamma stmts = evalStateT (mapM (typecheckS delta) stmts) gamma >>= seqRbs
+typecheckB :: Defs -> Symtab -> Block vs ve -> Either Problem (Block ReturnBehavior Ty)
+typecheckB delta gamma stmts = evalStateT (mapM (typecheckS delta) stmts) gamma
 
-typecheckS :: Defs -> Statement -> TypecheckingM ReturnBehavior
-typecheckS delta (Declare n (FnArrow argT retT) (Fn argN body)) = do
+typecheckS :: Defs -> Statement vs ve -> TypecheckingM (Statement ReturnBehavior Ty)
+typecheckS delta (Declare _ n t@(FnArrow argT retT) (Fn _ argN body)) = do
   gamma <- Control.Monad.State.Lazy.get
-  lift (typecheckB delta (insert (snd argN) argT gamma) body) >>= \case
-    CertainRet r | r == retT -> lift $ Right NoRet
+  body' <- lift (typecheckB delta (insert (snd argN) argT gamma) body)
+  retBehavior <- lift $ seqRbs $ Prelude.map getVs body'
+  let f' = Fn t argN body'
+  let decl = Declare retBehavior n t f'
+  case retBehavior of
+    CertainRet r | r == retT -> lift $ Right decl
     CertainRet _ -> lift $ Left $ ShouldReturn (snd n) retT
-    NoRet | retT == TyUnit -> lift $ Right NoRet
+    NoRet | retT == TyUnit -> lift $ Right decl
     NoRet -> lift $ Left $ ShouldReturn (snd n) retT
     Possibly _ -> lift $ Left $ DoesntAlwaysReturn (snd n) retT
-typecheckS delta (Declare n ty e) = do
+typecheckS delta (Declare _ n ty e) = do
   gamma <- Control.Monad.State.Lazy.get
-  ty' <- lift $ typecheckE delta gamma e
+  e' <- lift $ typecheckE delta gamma e
+  let ty' = getVe e'
   if ty == ty'
     then do
       modify (insert (snd n) ty)
-      lift $ Right NoRet
+      lift $ Right (Declare NoRet n ty e')
     else lift $ Left (MismatchedDecl (snd n) ty ty')
-typecheckS delta (Assign lhs rhs) = do
+typecheckS delta (Assign _ lhs rhs) = do
   gamma <- Control.Monad.State.Lazy.get
   case gamma !? (snd lhs) of
     Nothing -> lift $ Left $ Unbound lhs
     Just ty -> do
-      ty' <- lift $ typecheckE delta gamma rhs
-      if ty == ty' then lift (Right NoRet) else lift (Left (MismatchedAssgn lhs ty ty'))
-typecheckS _ Pass = lift $ Right NoRet
-typecheckS delta (Cond c lhs rhs) = do
+      rhs' <- lift $ typecheckE delta gamma rhs
+      let ty' = getVe rhs'
+      let rv = Assign NoRet lhs rhs'
+      if ty == ty' then lift (Right rv) else lift (Left (MismatchedAssgn lhs ty ty'))
+typecheckS _ (Pass _) = lift $ Right $ Pass NoRet
+typecheckS delta (Cond _ c lhs rhs) = do
   gamma <- Control.Monad.State.Lazy.get
-  tyC <- lift $ typecheckE delta gamma c
-  if tyC /= TyBool
-    then lift $ Left (CondMustBeBool tyC)
+  c' <- lift $ typecheckE delta gamma c
+  let ty' = getVe c'
+  if ty' /= TyBool
+    then lift $ Left (CondMustBeBool ty')
     else do
-      lhsRb <- lift $ typecheckB delta gamma lhs
-      rhsRb <- lift $ typecheckB delta gamma rhs
-      lift $ eitherRb lhsRb rhsRb
-typecheckS delta (WhileLoop c b) = do
+      lhs' <- lift $ typecheckB delta gamma lhs
+      rhs' <- lift $ typecheckB delta gamma rhs
+      lhsRb <- lift $ seqRbs $ Prelude.map getVs lhs'
+      rhsRb <- lift $ seqRbs $ Prelude.map getVs rhs'
+      rb <- lift $ eitherRb lhsRb rhsRb
+      lift $ return $ Cond rb c' lhs' rhs'
+typecheckS delta (WhileLoop _ c b) = do
   gamma <- Control.Monad.State.Lazy.get
-  tyC <- lift $ typecheckE delta gamma c
-  if tyC /= TyBool
-    then lift $ Left (CondMustBeBool tyC)
+  c' <- lift $ typecheckE delta gamma c
+  let ty' = getVe c'
+  if ty' /= TyBool
+    then lift $ Left (CondMustBeBool ty')
     else do
-      bRb <- lift $ typecheckB delta gamma b
-      lift $ eitherRb NoRet bRb
-typecheckS delta (Return e) = do
+      b' <- lift $ typecheckB delta gamma b
+      tRb <- lift $ seqRbs $ Prelude.map getVs b'
+      rb <- lift $ eitherRb NoRet tRb
+      lift $ return $ WhileLoop rb c' b'
+typecheckS delta (Return _ e) = do
   gamma <- Control.Monad.State.Lazy.get
-  lift $ CertainRet <$> typecheckE delta gamma e
-typecheckS delta (Invoke e) = do
+  e' <- lift $ typecheckE delta gamma e
+  lift $ return $ Return (CertainRet (getVe e')) e'
+typecheckS delta (Invoke _ e) = do
   gamma <- Control.Monad.State.Lazy.get
-  lift $ fmap (const NoRet) (typecheckE delta gamma e)
+  e' <- lift $ typecheckE delta gamma e
+  lift $ return $ Invoke NoRet e'
 
-typecheckE :: Defs -> Symtab -> Expr -> Either Problem Ty
-typecheckE delta gamma (Lookup name) = maybeToEither ((gamma !? (snd name)) `orElse` (delta !? (snd name))) (Unbound name)
-typecheckE _ _ (Use (_, IntegerV _)) = Right TyInt
-typecheckE _ _ (Use (_, StrV _)) = Right TyStr
-typecheckE _ _ (Use (_, BoolV _)) = Right TyBool
-typecheckE _ _ (Use (_, _)) = error "invalid AST"
-typecheckE delta gamma (Add lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyStr, TyStr) -> Right TyStr
-    (TyInt, TyInt) -> Right TyInt
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (Mult lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyInt, TyInt) -> Right TyInt
-    (TyStr, TyInt) -> Right TyStr
-    (TyInt, TyStr) -> Right TyStr
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (Div lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyInt, TyInt) -> Right TyInt
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (Expn lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyInt, TyInt) -> Right TyInt
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (CmpLt lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyInt, TyInt) -> Right TyBool
-    (TyStr, TyStr) -> Right TyBool
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (CmpEq lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyInt, TyInt) -> Right TyBool
-    (TyStr, TyStr) -> Right TyBool
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (And lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyBool, TyBool) -> Right TyBool
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (Or lhs rhs) = do
-  lhsT <- typecheckE delta gamma lhs
-  rhsT <- typecheckE delta gamma rhs
-  case (lhsT, rhsT) of
-    (TyBool, TyBool) -> Right TyBool
-    _ -> Left $ BadBinOp lhsT rhsT
-typecheckE delta gamma (Not x) = do
-  xT <- typecheckE delta gamma x
-  if xT == TyBool then Right TyBool else Left (NegationOf xT)
-typecheckE _ _ (Fn _ _) = Left ClosuresUnimplemented
-typecheckE delta gamma (Call fn args) = do
-  fnT <- typecheckE delta gamma fn
-  argsT <- tyListToTy <$> mapM (typecheckE delta gamma) args
-  case (fnT, argsT) of
-    (FnArrow TyAny b, _) -> Right b
-    (FnArrow a b, c) | a == c -> Right b
+wranglePrimV :: (a, Value vs ve) -> (a, Value vs' ve')
+wranglePrimV (a, IntegerV x)= (a, IntegerV x)
+wranglePrimV (a, StrV x) = (a, StrV x)
+wranglePrimV (a, BoolV x) = (a, BoolV x)
+wranglePrimV _ = error "unacceptable value type"
+
+typecheckE :: Defs -> Symtab -> Expr vs ve -> Either Problem (Expr ReturnBehavior Ty)
+typecheckE delta gamma (Lookup _ name) = flip Lookup name <$>
+    maybeToEither ((gamma !? (snd name)) `orElse` (delta !? (snd name))) (Unbound name)
+
+typecheckE _ _ (Use _ l@(_, IntegerV _)) = return $ Use TyInt $ wranglePrimV l
+typecheckE _ _ (Use _ l@(_, StrV _)) = return $ Use TyStr $ wranglePrimV l
+typecheckE _ _ (Use _ l@(_, BoolV _)) = return $ Use TyBool $ wranglePrimV l
+typecheckE _ _ (Use _ _) = error "impossible AST"
+typecheckE delta gamma (Add _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyStr, TyStr) -> Right (Add TyStr lhs' rhs')
+    (TyInt, TyInt) -> Right (Add TyInt lhs' rhs')
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (Mult _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyInt, TyInt) -> Right (Mult TyInt lhs' rhs')
+    (TyStr, TyInt) -> Right (Mult TyStr lhs' rhs')
+    (TyInt, TyStr) -> Right (Mult TyStr lhs' rhs')
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (Div _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyInt, TyInt) -> Right (Div TyInt lhs' rhs')
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (Expn _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyInt, TyInt) -> Right (Expn TyInt lhs' rhs')
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (CmpLt _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyInt, TyInt) -> Right $ CmpLt TyBool lhs' rhs'
+    (TyStr, TyStr) -> Right $ CmpLt TyBool lhs' rhs'
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (CmpEq _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyInt, TyInt) -> Right $ CmpEq TyBool lhs' rhs'
+    (TyStr, TyStr) -> Right $ CmpEq TyBool lhs' rhs'
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (And _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyBool, TyBool) -> Right $ And TyBool  lhs' rhs'
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (Or _ lhs rhs) = do
+  lhs' <- typecheckE delta gamma lhs
+  rhs' <- typecheckE delta gamma rhs
+  case (getVe lhs', getVe rhs') of
+    (TyBool, TyBool) -> Right $ Or TyBool lhs' rhs'
+    (lt, rt) -> Left $ BadBinOp lt rt
+typecheckE delta gamma (Not _ x) = do
+  xt <- typecheckE delta gamma x
+  if getVe xt == TyBool then Right (Not TyBool xt) else Left (NegationOf (getVe xt))
+typecheckE _ _ (Fn _ _ _) = Left ClosuresUnimplemented
+typecheckE delta gamma (Call _ fn args) = do
+  fn' <- typecheckE delta gamma fn
+  args' <- mapM (typecheckE delta gamma) args
+  let argsT = tyListToTy $ Prelude.map getVe args'
+  case (getVe fn', argsT) of
+    (FnArrow TyAny b, _) -> Right (Call b fn' args')
+    (FnArrow a b, c) | a == c -> Right (Call b fn' args')
     _ -> Left BadCall
-typecheckE delta gamma (MkTuple args) = tyListToTy <$> mapM (typecheckE delta gamma) args
+typecheckE delta gamma (MkTuple _ args) = do
+  args' <- mapM (typecheckE delta gamma) args
+  let ty' = tyListToTy $ Prelude.map getVe args'
+  return $ MkTuple ty' args'
 
 eitherRb :: ReturnBehavior -> ReturnBehavior -> Either Problem ReturnBehavior
 eitherRb NoRet NoRet = Right NoRet

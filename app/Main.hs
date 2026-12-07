@@ -21,10 +21,10 @@ main = (getArgs >>= fstArg >>= scanFile) >>= escalate . parse >>= analyze' >>= e
         return $
           Program $
             blocks
-              ++ [ Invoke
-                     ( Call
-                         (Lookup (Loc {line = 0, column = 0}, "main"))
-                         [Use (Loc {line = 0, column = 0}, NoneV)]
+              ++ [ Invoke ()
+                     ( Call ()
+                         (Lookup () (Loc {line = 0, column = 0}, "main"))
+                         [Use () (Loc {line = 0, column = 0}, NoneV)]
                      )
                  ]
 

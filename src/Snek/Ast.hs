@@ -1,28 +1,32 @@
-module Snek.Ast (Loc (..), get, tag, Program (..), Ty (..), tyListToTy, Block, Name, Literal, Args, Statement (..), Expr (..), Value (..), SnekIM, EvalState) where
+{-# LANGUAGE ExistentialQuantification #-}
+
+module Snek.Ast (Loc (..), get, tag, Program (..), Ty (..), tyListToTy, Block, Name, Literal, Args, Statement (..), Expr (..), Value (..), SnekIM, EvalState, ReturnBehavior (..), TypedProgram, getVe, getVs) where
 
 import Control.Monad.State.Lazy (StateT)
 import Data.List (intercalate)
 import Data.Map
 import Data.Text (Text, unpack)
 
-type EvalState = Map Text Value
+type EvalState vs ve = Map Text (Value vs ve)
 
-type SnekIM a = StateT EvalState IO a
+type SnekIM a = StateT (EvalState () ()) IO a
 
-data Value
+data Value vs ve
   = IntegerV Integer
   | StrV Text
   | BoolV Bool
-  | FnV Name Block
-  | BuiltinV ([Expr] -> SnekIM Value)
+  -- Existential quantification here since evaluation should never care about
+  -- data associated with the AST; just the AST itself.
+  | FnV Name (Block vs ve)
+  | BuiltinV ([Expr vs ve] -> SnekIM (Value vs ve))
   | NoneV
-  | Tuple Value Value [Value] -- Tuples must contain at least two elements.
+  | Tuple (Value vs ve) (Value vs ve) [Value vs ve] -- Tuples must contain at least two elements.
 
-instance Show Value where
+instance Show (Value vs ve) where
   show (IntegerV i) = show i
   show (StrV t) = unpack t
   show (BoolV b) = show b
-  show (FnV a b) = show a ++ " → " ++ show b
+  show (FnV a _) = "fn " ++ show a
   show NoneV = "None"
   show (BuiltinV _) = "⟨builtin⟩"
   show (Tuple a b rest) = intercalate ", " $ fmap show ([a, b] ++ rest)
@@ -38,49 +42,78 @@ get = snd
 tag :: LocTagged a -> Loc
 tag = fst
 
-data Program = Program Block
+data Program = Program (Block () ())
   deriving (Show)
 
-type Block = [Statement]
+type TypedProgram = Block ReturnBehavior Ty
+
+type Block vs ve = [Statement vs ve]
 
 type Name = LocTagged Text
 
 -- TODO: use a more precise type; we can't have a literal function, for instance
-type Literal = LocTagged Value
+type Literal vs ve = LocTagged (Value vs ve)
 
-type Args = [Expr]
+type Args vs ve = [Expr vs ve]
 
 data Ty = TyInt | TyStr | TyUnit | TyBool | Prod Ty Ty | FnArrow Ty Ty | TyAny
   deriving (Show, Eq)
+
+data ReturnBehavior = NoRet | CertainRet Ty | Possibly Ty
 
 tyListToTy :: [Ty] -> Ty
 tyListToTy [] = TyUnit
 tyListToTy [t] = t
 tyListToTy (t : ts) = Prod t (tyListToTy ts)
 
-data Statement
-  = Assign Name Expr
-  | Declare Name Ty Expr
-  | Pass
-  | Cond Expr Block Block
-  | WhileLoop Expr Block
-  | Return Expr
-  | Invoke Expr
+data Statement vs ve
+  = Assign vs Name (Expr vs ve)
+  | Declare vs Name Ty (Expr vs ve) -- TODO: remove Ty parameter!
+  | Pass vs
+  | Cond vs (Expr vs ve) (Block vs ve) (Block vs ve)
+  | WhileLoop vs (Expr vs ve) (Block vs ve)
+  | Return vs (Expr vs ve)
+  | Invoke vs (Expr vs ve)
   deriving (Show)
 
-data Expr
-  = Lookup Name
-  | Use Literal
-  | Add Expr Expr
-  | Mult Expr Expr
-  | Div Expr Expr
-  | Expn Expr Expr
-  | CmpLt Expr Expr
-  | CmpEq Expr Expr
-  | And Expr Expr
-  | Or Expr Expr
-  | Not Expr
-  | Fn Name Block
-  | Call Expr Args
-  | MkTuple Args
+data Expr vs ve
+  = Lookup ve Name
+  | Use ve (Literal vs ve)
+  | Add ve (Expr vs ve) (Expr vs ve)
+  | Mult ve (Expr vs ve) (Expr vs ve)
+  | Div ve (Expr vs ve) (Expr vs ve)
+  | Expn ve (Expr vs ve) (Expr vs ve)
+  | CmpLt ve (Expr vs ve) (Expr vs ve)
+  | CmpEq ve (Expr vs ve) (Expr vs ve)
+  | And ve (Expr vs ve) (Expr vs ve)
+  | Or ve (Expr vs ve) (Expr vs ve)
+  | Not ve (Expr vs ve)
+  | Fn ve Name (Block vs ve)
+  | Call ve (Expr vs ve) (Args vs ve)
+  | MkTuple ve (Args vs ve)
   deriving (Show)
+
+getVe :: Expr vs ve -> ve
+getVe (Lookup ve _) = ve
+getVe (Use ve _) = ve
+getVe (Add ve _ _) = ve
+getVe (Mult ve _ _) = ve
+getVe (Div ve _ _) = ve
+getVe (Expn ve _ _) = ve
+getVe (CmpLt ve _ _) = ve
+getVe (CmpEq ve _ _) = ve
+getVe (And ve _ _) = ve
+getVe (Or ve _ _) = ve
+getVe (Not ve _) = ve
+getVe (Fn ve _ _) = ve
+getVe (Call ve _ _) = ve
+getVe (MkTuple ve _) = ve
+
+getVs :: Statement vs ve -> vs
+getVs (Assign vs _ _) = vs
+getVs (Declare vs _ _ _) = vs
+getVs (Pass vs) = vs
+getVs (Cond vs _ _ _) = vs
+getVs (WhileLoop vs _ _) = vs
+getVs (Return vs _) = vs
+getVs (Invoke vs _) = vs
