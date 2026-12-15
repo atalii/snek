@@ -40,8 +40,8 @@ type Symtab = Map Text Ty
 
 type TypecheckingM a = StateT Symtab (Either Problem) a
 
-analyze :: Program -> Maybe Problem
-analyze p = leftToMaybe $ collectDefs p >>= typecheck p
+analyze :: Program -> Either Problem TypedProgram
+analyze p = collectDefs p >>= typecheck p
 
 collectDefs :: Program -> Either Problem Defs
 collectDefs (Program stmts) = fromAList =<< mapM collectDefs' stmts

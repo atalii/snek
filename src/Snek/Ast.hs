@@ -60,6 +60,7 @@ data Ty = TyInt | TyStr | TyUnit | TyBool | Prod Ty Ty | FnArrow Ty Ty | TyAny
   deriving (Show, Eq)
 
 data ReturnBehavior = NoRet | CertainRet Ty | Possibly Ty
+  deriving (Show)
 
 tyListToTy :: [Ty] -> Ty
 tyListToTy [] = TyUnit
