@@ -1,2 +1,4 @@
 i: int = 1;
 s: str = "test";
+
+main: () → () = λx ⟨ x: int = 0; ⟩;

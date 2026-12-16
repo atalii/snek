@@ -10,6 +10,8 @@ module Snek.Util
     fst3,
     snd3,
     third,
+    find,
+    lookFor
   )
 where
 
@@ -59,3 +61,15 @@ snd3 (_, b, _) = b
 
 third :: (a, b, c) -> c
 third (_, _, c) = c
+
+find :: (a -> Bool) -> [a] -> Maybe a
+find p (x:_) | p x = Just x
+find p (_:xs) = find p xs
+find _ [] = Nothing
+
+lookFor :: (a -> Maybe b) -> [a] -> Maybe b
+lookFor _ [] = Nothing
+lookFor p (x:xs) = firstJust (p x) (lookFor p xs)
+  where
+    firstJust (Just v) _ = Just v
+    firstJust _ v = v
