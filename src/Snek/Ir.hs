@@ -14,7 +14,6 @@ import qualified Data.List
 import Snek.Util (fst3, snd3, third)
 import Data.Maybe (catMaybes)
 import Control.Exception (Exception)
-import Debug.Trace (traceShowId)
 
 type Loc = Int
 type Label = Text
@@ -196,9 +195,9 @@ compE (Snek.Ast.Lookup _ (_, n)) = do
     findVar' (_:xs) = findVar' xs
 
 compE (Snek.Ast.Add TyInt lhsE rhsE) = do
-  (lhsIns, lhsSyms, lhs) <- compE (traceShowId lhsE)
-  (rhsIns, rhsSyms, rhs) <- compE (traceShowId rhsE)
-  case (traceShowId (lhs, rhs)) of
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
     (Just lhs', Just rhs') -> do
       result <- getFreshLoc
       return (lhsIns ++ rhsIns ++ [AddInts lhs' rhs' result], lhsSyms ++ rhsSyms, Just result)
