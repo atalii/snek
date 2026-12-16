@@ -8,7 +8,7 @@ module Snek.Ir (Ins (..), compile, Symbol (..), Value (..)) where
 import Data.Text (Text, append)
 import Snek.Ast (TypedProgram, Statement (..), ReturnBehavior, Ty (..), Name, Expr (..), Literal)
 import qualified Snek.Ast
-import Control.Monad.State (StateT, evalStateT, MonadTrans (lift), MonadState (put, get), modify)
+import Control.Monad.State (StateT, evalStateT, MonadTrans (lift), MonadState (put, get), modify, gets)
 import qualified Data.Text as Text
 import qualified Data.List
 import Snek.Util (fst3, snd3, third)
@@ -18,7 +18,7 @@ import Control.Exception (Exception)
 type Loc = Int
 type Label = Text
 data Comparison = LThan | Equal | GThan
-data SymbolEntry = Argument | StackVar Loc
+type SymbolEntry = Loc
 
 -- This is our... third Value type? (Counting the generic type's two
 -- instantiations. It would be cool if they were all the same, but, since we
@@ -43,7 +43,8 @@ data Value where
 data Ins where
     Set :: Loc -> Value -> Ins
     StoreTuple :: Loc -> [Loc] -> Ins
-    StoreLabel :: Loc -> Label -> Ins
+    LoadLabel :: Loc -> Label -> Ins
+    FindLabel :: Loc -> Label -> Ins
     Move :: Loc -> Loc -> Ins
     AddInts :: Loc -> Loc -> Loc -> Ins
     ConcatStrs :: Loc -> Loc  -> Loc -> Ins
@@ -67,21 +68,25 @@ deriving instance Show Comparison
 deriving instance Show Ins
 deriving instance Show Symbol
 
-data CompilerState = CompilerState {scope :: [(Label, SymbolEntry)], nextFreshLabel :: Int, nextFreshLoc :: Int}
+data CompilerState = CompilerState {scope :: [(Label, SymbolEntry)], nextFreshLabel :: Int, nextFreshLoc :: Int, fns :: [Text]}
 
-emptyCompilerState :: CompilerState
-emptyCompilerState = CompilerState {scope = [], nextFreshLabel = 0, nextFreshLoc = 0}
+emptyCompilerState :: TypedProgram -> CompilerState
+emptyCompilerState tp = CompilerState {scope = [], nextFreshLabel = 0, nextFreshLoc = 0, fns = getFns tp}
+  where
+    getFns [] = []
+    getFns ((Declare _ (_, n) (FnArrow _ _) _):xs) = (n:getFns xs)
+    getFns (_:xs) = getFns xs
 
 -- I would use lenses here if I had time:
 setScopeTo :: [(Text, SymbolEntry)] -> CompilerState -> CompilerState
-setScopeTo scope CompilerState{scope = _, nextFreshLabel = _, nextFreshLoc} = CompilerState{scope, nextFreshLabel = 0, nextFreshLoc}
+setScopeTo newScope CompilerState{scope = _, nextFreshLabel, nextFreshLoc = _, fns} = CompilerState{scope = newScope, nextFreshLabel, nextFreshLoc = 0, fns}
 
 incFreshLabel :: CompilerState -> (Int, CompilerState)
-incFreshLabel CompilerState{scope, nextFreshLabel, nextFreshLoc} = (nextFreshLabel, CompilerState{scope, nextFreshLabel = nextFreshLabel + 1, nextFreshLoc})
+incFreshLabel CompilerState{scope, nextFreshLabel, nextFreshLoc, fns} = (nextFreshLabel, CompilerState{scope, nextFreshLabel = nextFreshLabel + 1, nextFreshLoc, fns})
 
 -- TODO: why tf didn't i make these monadic??? literally returning (a, State) LOL
 incFreshLoc :: CompilerState -> (Int, CompilerState)
-incFreshLoc CompilerState{scope, nextFreshLabel, nextFreshLoc} = (nextFreshLoc, CompilerState{scope, nextFreshLabel, nextFreshLoc = nextFreshLoc + 1})
+incFreshLoc CompilerState{scope, nextFreshLabel, nextFreshLoc, fns} = (nextFreshLoc, CompilerState{scope, nextFreshLabel, nextFreshLoc = nextFreshLoc + 1, fns})
 
 type CompilerM m a = StateT CompilerState m a
 
@@ -91,7 +96,7 @@ data CompError = E Text
 instance Exception CompError
 
 compile :: TypedProgram -> Either CompError [Symbol]
-compile p = evalStateT (concat <$> mapM compileTopLevel p) emptyCompilerState
+compile p = evalStateT (concat <$> mapM compileTopLevel p) (emptyCompilerState p)
 
 compileTopLevel :: Statement ReturnBehavior Ty -> CompilerM (Either CompError) [Symbol]
 compileTopLevel (Declare _ n _ e) = compDecl n e
@@ -99,14 +104,25 @@ compileTopLevel x = lift $ Left $ E $ "Can't compile top level statement: " `app
 
 compDecl :: Name -> Expr ReturnBehavior Ty -> CompilerM (Either CompError) [Symbol]
 compDecl (_, name) (Use _ l) = lift $ Data.List.singleton <$> V name <$> eatLiteral l
-compDecl (_, name) (Snek.Ast.Fn _ arg block) = enterFn arg >> compFn name block
+compDecl (_, name) (Snek.Ast.Fn ty (_,arg) block) = compFn ty name arg block
 compDecl _ e = lift $ Left $ E $ "Can't compile declaration: " `append` (Text.show e)
 
-compFn :: Text -> Snek.Ast.Block ReturnBehavior Ty -> CompilerM (Either CompError) [Symbol]
-compFn n stmts = do comped <- mapM compSt stmts
+compFn :: Ty -> Text -> Text -> Snek.Ast.Block ReturnBehavior Ty -> CompilerM (Either CompError) [Symbol]
+compFn (FnArrow TyUnit _) n _ stmts = do
+                    enterFn
+                    comped <- mapM compSt stmts
                     let ins = concat $ map fst comped
                     let syms = concat $ map snd comped
                     return $ [Snek.Ir.Fn n ins] ++ syms
+compFn _ n arg stmts = do
+  enterFn
+  argL <- getFreshLoc
+  modify (setScopeTo [(arg, argL)])
+
+  comped <- mapM compSt stmts
+  let ins = concat $ map fst comped
+  let syms = concat $ map snd comped
+  return $ [Snek.Ir.Fn n ([GetArg argL] ++ ins)] ++ syms
 
 compSt :: Statement ReturnBehavior Ty -> CompilerM (Either CompError) ([Ins], [Symbol])
 compSt (Invoke _ e) = (\(ins, syms, _) -> (ins, syms)) <$> compE e
@@ -158,18 +174,38 @@ compE (Snek.Ast.Use _ l) = do
   v <- lift $ eatLiteral l
   lbl <- getFreshLbl
   loc <- getFreshLoc
-  return ([StoreLabel loc lbl], [V lbl v], Just loc)
+  return ([LoadLabel loc lbl], [V lbl v], Just loc)
 
 compE (Snek.Ast.Lookup _ (_, n)) = do
-  loc <- getFreshLoc
-  return ([StoreLabel loc n], [], Just loc)
+  loc <- gets findVar
+  -- Messy, should be monadic.
+  case loc of
+    Just l -> return ([], [], Just l)
+    Nothing -> do
+      l <- getFreshLoc
+      isFunc <- elem n <$> gets fns
+      return $ if isFunc then  ([FindLabel l n], [], Just l) else ([LoadLabel l n], [], Just l)
+  where
+    findVar state = findVar' $ scope state
+    findVar' [] = Nothing
+    findVar' ((x, l):_) | x == n = Just l
+    findVar' (_:xs) = findVar' xs
+
+compE (Snek.Ast.Add TyInt lhsE rhsE) = do
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
+    (Just lhs', Just rhs') -> do
+      result <- getFreshLoc
+      return (lhsIns ++ rhsIns ++ [AddInts lhs' rhs' result], lhsSyms ++ rhsSyms, Just result)
+    _ -> lift $ Left $ E $ "Did you typecheck? Adding without operands: " `append` (Text.show lhs)
 
 compE e = lift $ Left $ E $ "Can't compile expression: " `append` (Text.show e)
 
 -- Set context necessary for compiling a function. That is, clear the local
 -- namespace and register the given name as referring to the function argument.
-enterFn :: Name -> CompilerM (Either CompError) ()
-enterFn (_, n) = modify (setScopeTo [(n, Argument)])
+enterFn :: CompilerM (Either CompError) ()
+enterFn = modify (setScopeTo [])
 
 eatLiteral :: Literal vs ve -> Either CompError Value
 eatLiteral (_, Snek.Ast.IntegerV i) = return $ Int i
@@ -202,4 +238,4 @@ getFreshLbl = do
 addToStack :: Text -> Loc -> CompilerM (Either CompError) ()
 addToStack lbl loc = modify addToStack'
   where
-    addToStack' CompilerState{scope, nextFreshLabel, nextFreshLoc} = CompilerState{scope = (lbl, StackVar loc):scope, nextFreshLabel, nextFreshLoc}
+    addToStack' CompilerState{scope, nextFreshLabel, nextFreshLoc, fns} = CompilerState{scope = (lbl, loc):scope, nextFreshLabel, nextFreshLoc, fns}

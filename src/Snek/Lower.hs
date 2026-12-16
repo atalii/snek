@@ -6,10 +6,10 @@ module Snek.Lower (Error, lower) where
 import Snek.Ir (Symbol (..), Ins (..), Value (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Control.Monad.State (StateT, execStateT, modify, gets)
+import Control.Monad.State (StateT, execStateT, modify)
 import Control.Exception (Exception)
 
-data LoweringState = LoweringState{ text :: Text, dataSection :: Text, inMain :: Bool }
+data LoweringState = LoweringState{ text :: Text, dataSection :: Text}
 
 data Error = Error
   deriving (Show)
@@ -27,7 +27,7 @@ extractAsm LoweringState{text, dataSection} = Text.unlines [
     text]
 
 emptyState :: LoweringState
-emptyState = LoweringState{ text = "", dataSection = "", inMain = False}
+emptyState = LoweringState{ text = "", dataSection = ""}
 
 lower :: [Symbol] -> Either Error Text
 lower ins = extractAsm <$> execStateT (mapM lower' ins) emptyState
@@ -46,16 +46,14 @@ lowerFunction name ins =
       Text.concat ["\tsubq $", Text.show stackSize, ", %rsp"]
       ]
     epilogue = Text.unlines ["\tleave", "\tret"]
-  in do
-    if name == "main" then setMain else return ()
-    addText prologue >> mapM_ lowerIns ins >> addText epilogue
-    clearMain
+  in addText prologue >> mapM_ lowerIns ins >> addText epilogue
   where
-    stackSize = 8 * maximum (map highestLoc ins)
+    stackSize = 8 * (maximum (map highestLoc ins) + 1) -- + 1 bc zero-indexed!
     highestLoc :: Ins -> Int
     highestLoc (Set l _) = l
     highestLoc (StoreTuple l ls) = maximum (l:ls)
-    highestLoc (StoreLabel l _) = l
+    highestLoc (LoadLabel l _) = l
+    highestLoc (FindLabel l _) = l
     highestLoc (Move dst src) = max dst src
     highestLoc (AddInts dst src1 src2) = maximum [dst, src1, src2]
     highestLoc (ConcatStrs dst src1 src2) = maximum [dst, src1, src2]
@@ -70,19 +68,34 @@ lowerFunction name ins =
     highestLoc (Ret) = 0
 
 lowerIns :: Ins -> LoweringM ()
-lowerIns (StoreLabel dst loc) = addText $ Text.unlines [
-  Text.concat ["\tleaq ", loc, "(%rip), ", "%rsi"],
-  storeLocal "%rsi" dst
+lowerIns (LoadLabel dst loc) = addText $ Text.unlines [
+  Text.concat ["\tmovq ", loc, "(%rip), ", "%rsi"],
+  storeLocal dst "%rsi"
   ]
-lowerIns (SetRet loc) =
-  do
-    main <- checkIfMain
-    addText $ loadLocal loc "%rax" `Text.append` "\n"
-    if main then addText $ Text.concat ["\tmovq (%rax), %rax\n"] else return ()
-lowerIns (GetRet loc) = addText $ storeLocal "%rax" loc `Text.append` "\n"
+lowerIns (FindLabel dst loc) = addText $ Text.unlines [
+  Text.concat ["\tleaq ", loc, "(%rip), ", "%rsi"],
+  storeLocal dst "%rsi"
+  ]
+lowerIns (SetRet loc) = addText $ loadLocal "%rax" loc `Text.append` "\n"
+lowerIns (GetRet loc) = addText $ storeLocal loc "%rax" `Text.append` "\n"
 lowerIns Ret = addText "\tleave\n\tret\n"
 lowerIns (Call loc) = addText $ Text.concat ["\tcall *", Text.show ((loc + 1) * (-8)), "(%rbp)\n"]
-lowerIns _ = error "lowerIns: unimpl"
+lowerIns (AddInts lhs rhs dst) = addText $ Text.unlines
+  [ loadLocal "%rdi" lhs,
+    loadLocal "%rsi" rhs,
+    "\taddq %rdi, %rsi",
+    storeLocal dst "%rsi"
+  ]
+lowerIns (SetArg l) = addText $ Text.unlines [loadLocal "%rdi" l]
+lowerIns (GetArg l) = addText $ Text.unlines ["movq %rdi, (%rdi)", storeLocal l "%rdi"]
+lowerIns (StoreTuple dst srcs) = addText $ Text.unlines $
+  [ "\tmovq %rsp, %rdi\n" ] ++ map pushVal srcs ++ [ storeLocal dst "%rdi" ]
+  where
+    pushVal l = Text.unlines [
+      loadLocal "%rsi" l,
+      "\tpushq %rsi"
+      ]
+lowerIns i = error $ "lowerIns: unimpl: " ++ show i
 
 lowerValue :: Text -> Value -> LoweringM ()
 lowerValue n (Snek.Ir.Int i) = addData n (".quad " `Text.append` Text.show i)
@@ -97,40 +110,24 @@ lowerValue _ (Tuple _) = error "unimpl"
 addData :: Text -> Text -> LoweringM ()
 addData label directive = modify addData'
   where
-    addData' LoweringState{text, dataSection, inMain} = LoweringState{text, dataSection = Text.concat [dataSection, label, ":\n\t", directive, "\n"], inMain}
+    addData' LoweringState{text, dataSection} = LoweringState{text, dataSection = Text.concat [dataSection, label, ":\n\t", directive, "\n"]}
 
 addText :: Text -> LoweringM ()
 addText new = modify addText'
   where
-    addText' LoweringState{text, dataSection, inMain} = LoweringState{text = text `Text.append` new, dataSection, inMain}
+    addText' LoweringState{text, dataSection} = LoweringState{text = text `Text.append` new, dataSection}
 
 addRoData :: Text -> Text -> LoweringM ()
 addRoData label directive = modify addRoData'
   where
-    addRoData' LoweringState{text, dataSection, inMain} = LoweringState{text, dataSection = Text.append dataSection addition, inMain}
+    addRoData' LoweringState{text, dataSection} = LoweringState{text, dataSection = Text.append dataSection addition}
     addition = Text.unlines [
         "\t.section .rodata",
         Text.concat [label, ":\n\t", directive],
         "\t.section .data.rel.local,\"aw\""]
 
-setMain :: LoweringM ()
-setMain = modify setMain'
-  where
-    setMain' LoweringState{text, dataSection, inMain = _} = LoweringState{ text, dataSection, inMain = True }
+loadLocal :: Text -> Int -> Text
+loadLocal dst src = Text.concat ["\tmovq ", Text.show ((src + 1) * (-8)), "(%rbp), ", dst]
 
-clearMain :: LoweringM ()
-clearMain = modify setMain'
-  where
-    setMain' LoweringState{text, dataSection, inMain = _} = LoweringState{ text, dataSection, inMain = False }
-
-checkIfMain :: LoweringM Bool
-checkIfMain = gets isMain
-  where
-    isMain LoweringState{text = _, dataSection = _, inMain} = inMain
-
-
-storeLocal :: Text -> Int -> Text
-storeLocal dst src = Text.concat ["\tmovq ", dst, ", ", Text.show ((src + 1) * (-8)), "(%rbp)"]
-
-loadLocal :: Int -> Text -> Text
-loadLocal dst src = Text.concat ["\tmovq ", Text.show ((dst + 1) * (-8)), "(%rbp), ", src]
+storeLocal :: Int -> Text -> Text
+storeLocal dst src = Text.concat ["\tmovq ", src, ", ", Text.show ((dst + 1) * (-8)), "(%rbp)"]

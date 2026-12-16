@@ -1,1 +1,1 @@
-main: () → () = λx ⟨ ! print("Hello"); ⟩;
+main: () → int = λx ⟨ ! print("Hello, world!"); 0; ⟩;
