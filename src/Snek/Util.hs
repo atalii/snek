@@ -7,6 +7,9 @@ module Snek.Util
     failEitherWith,
     maybeToEither,
     orElse,
+    fst3,
+    snd3,
+    third,
   )
 where
 
@@ -47,3 +50,12 @@ maybeToEither Nothing e = Left e
 orElse :: Maybe a -> Maybe a -> Maybe a
 orElse (Just a) _ = Just a
 orElse Nothing b = b
+
+fst3 :: (a, b, c) -> a
+fst3 (a, _, _) = a
+
+snd3 :: (a, b, c) -> b
+snd3 (_, b, _) = b
+
+third :: (a, b, c) -> c
+third (_, _, c) = c
