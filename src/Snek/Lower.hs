@@ -68,12 +68,12 @@ lowerFunction name ins =
     highestLoc (Ret) = 0
 
 lowerIns :: Ins -> LoweringM ()
-lowerIns (LoadLabel dst loc) = addText $ Text.unlines [
-  Text.concat ["\tmovq ", loc, "(%rip), ", "%rsi"],
+lowerIns (LoadLabel dst lbl) = addText $ Text.unlines [
+  Text.concat ["\tmovq ", lbl, "(%rip), ", "%rsi"],
   storeLocal dst "%rsi"
   ]
-lowerIns (FindLabel dst loc) = addText $ Text.unlines [
-  Text.concat ["\tleaq ", loc, "(%rip), ", "%rsi"],
+lowerIns (FindLabel dst lbl) = addText $ Text.unlines [
+  Text.concat ["\tleaq ", lbl, "(%rip), ", "%rsi"],
   storeLocal dst "%rsi"
   ]
 lowerIns (SetRet loc) = addText $ loadLocal "%rax" loc `Text.append` "\n"
@@ -87,9 +87,9 @@ lowerIns (AddInts lhs rhs dst) = addText $ Text.unlines
     storeLocal dst "%rsi"
   ]
 lowerIns (SetArg l) = addText $ Text.unlines [loadLocal "%rdi" l]
-lowerIns (GetArg l) = addText $ Text.unlines ["movq %rdi, (%rdi)", storeLocal l "%rdi"]
+lowerIns (GetArg l) = addText $ Text.unlines ["movq (%rdi), %rdi", storeLocal l "%rdi"]
 lowerIns (StoreTuple dst srcs) = addText $ Text.unlines $
-  [ "\tmovq %rsp, %rdi\n" ] ++ map pushVal srcs ++ [ storeLocal dst "%rdi" ]
+  [ "\tleaq -8(%rsp), %rdi\n" ] ++ map pushVal srcs ++ [ storeLocal dst "%rdi" ]
   where
     pushVal l = Text.unlines [
       loadLocal "%rsi" l,

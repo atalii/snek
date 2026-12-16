@@ -14,6 +14,7 @@ import qualified Data.List
 import Snek.Util (fst3, snd3, third)
 import Data.Maybe (catMaybes)
 import Control.Exception (Exception)
+import Debug.Trace (traceShowId)
 
 type Loc = Int
 type Label = Text
@@ -79,14 +80,17 @@ emptyCompilerState tp = CompilerState {scope = [], nextFreshLabel = 0, nextFresh
 
 -- I would use lenses here if I had time:
 setScopeTo :: [(Text, SymbolEntry)] -> CompilerState -> CompilerState
-setScopeTo newScope CompilerState{scope = _, nextFreshLabel, nextFreshLoc = _, fns} = CompilerState{scope = newScope, nextFreshLabel, nextFreshLoc = 0, fns}
+setScopeTo newScope CompilerState{scope = _, nextFreshLabel, nextFreshLoc, fns} = CompilerState{scope = newScope, nextFreshLabel, nextFreshLoc, fns}
 
+resetStack :: CompilerState -> CompilerState
+resetStack CompilerState{scope = _, nextFreshLabel, nextFreshLoc = _, fns} = CompilerState{scope = [], nextFreshLabel, nextFreshLoc = 0, fns}
+
+-- TODO: why tf didn't i make these monadic??? literally returning (a, State) LOL
 incFreshLabel :: CompilerState -> (Int, CompilerState)
 incFreshLabel CompilerState{scope, nextFreshLabel, nextFreshLoc, fns} = (nextFreshLabel, CompilerState{scope, nextFreshLabel = nextFreshLabel + 1, nextFreshLoc, fns})
 
--- TODO: why tf didn't i make these monadic??? literally returning (a, State) LOL
-incFreshLoc :: CompilerState -> (Int, CompilerState)
-incFreshLoc CompilerState{scope, nextFreshLabel, nextFreshLoc, fns} = (nextFreshLoc, CompilerState{scope, nextFreshLabel, nextFreshLoc = nextFreshLoc + 1, fns})
+incFreshLoc :: CompilerState -> CompilerState
+incFreshLoc CompilerState{scope, nextFreshLabel, nextFreshLoc, fns} = CompilerState{scope, nextFreshLabel, nextFreshLoc = nextFreshLoc + 1, fns}
 
 type CompilerM m a = StateT CompilerState m a
 
@@ -109,13 +113,13 @@ compDecl _ e = lift $ Left $ E $ "Can't compile declaration: " `append` (Text.sh
 
 compFn :: Ty -> Text -> Text -> Snek.Ast.Block ReturnBehavior Ty -> CompilerM (Either CompError) [Symbol]
 compFn (FnArrow TyUnit _) n _ stmts = do
-                    enterFn
+                    modify resetStack
                     comped <- mapM compSt stmts
                     let ins = concat $ map fst comped
                     let syms = concat $ map snd comped
                     return $ [Snek.Ir.Fn n ins] ++ syms
 compFn _ n arg stmts = do
-  enterFn
+  modify resetStack
   argL <- getFreshLoc
   modify (setScopeTo [(arg, argL)])
 
@@ -161,7 +165,7 @@ compE (Snek.Ast.Call ty target args) = do
   (targetIns, targetSyms, targetLoc) <- compE target
   (callIns, callSyms) <- case targetLoc of
     Nothing -> lift $ Left $ E $ "Did you typecheck? No valid calling target at: " `append` (Text.show target)
-    Just loc -> return (setupIns ++ targetIns ++ [Snek.Ir.Call loc], computeArgsSyms ++ targetSyms)
+    Just loc -> return (targetIns ++ setupIns ++ [Snek.Ir.Call loc], computeArgsSyms ++ targetSyms)
 
   if (returnIsNone ty)
     then
@@ -192,21 +196,15 @@ compE (Snek.Ast.Lookup _ (_, n)) = do
     findVar' (_:xs) = findVar' xs
 
 compE (Snek.Ast.Add TyInt lhsE rhsE) = do
-  (lhsIns, lhsSyms, lhs) <- compE lhsE
-  (rhsIns, rhsSyms, rhs) <- compE rhsE
-  case (lhs, rhs) of
+  (lhsIns, lhsSyms, lhs) <- compE (traceShowId lhsE)
+  (rhsIns, rhsSyms, rhs) <- compE (traceShowId rhsE)
+  case (traceShowId (lhs, rhs)) of
     (Just lhs', Just rhs') -> do
       result <- getFreshLoc
       return (lhsIns ++ rhsIns ++ [AddInts lhs' rhs' result], lhsSyms ++ rhsSyms, Just result)
     _ -> lift $ Left $ E $ "Did you typecheck? Adding without operands: " `append` (Text.show lhs)
 
 compE e = lift $ Left $ E $ "Can't compile expression: " `append` (Text.show e)
-
--- Set context necessary for compiling a function. That is, clear the local
--- namespace and register the given name as referring to the function argument.
-enterFn :: CompilerM (Either CompError) ()
-enterFn = modify (setScopeTo [])
-
 eatLiteral :: Literal vs ve -> Either CompError Value
 eatLiteral (_, Snek.Ast.IntegerV i) = return $ Int i
 eatLiteral (_, Snek.Ast.StrV s) = return $ Str s
@@ -221,11 +219,7 @@ returnIsNone (FnArrow _ TyUnit) = True
 returnIsNone _ = False
 
 getFreshLoc :: Monad m => CompilerM m Loc
-getFreshLoc = do
-  s <- get
-  let (fresh, s') = incFreshLoc s
-  put s'
-  return fresh
+getFreshLoc = gets nextFreshLoc <* modify incFreshLoc
 
 getFreshLbl :: Monad m => CompilerM m Label
 getFreshLbl = do
