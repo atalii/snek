@@ -53,7 +53,7 @@ collectDefs (Program stmts) = fromAList =<< mapM collectDefs' stmts
     fromAList :: [(Text, Ty)] -> Either Problem Defs
     fromAList = foldM (insertOr DefinedTwice) prelude
 
-    prelude = insert "print" (FnArrow TyAny TyUnit) Data.Map.empty
+    prelude = fromList [("print", FnArrow TyStr TyUnit), ("input", FnArrow TyUnit TyStr)]
 
 typecheck :: Program -> Defs -> Either Problem TypedProgram
 typecheck (Program stmts) delta = typecheckB delta Data.Map.empty stmts

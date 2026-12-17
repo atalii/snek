@@ -1,0 +1,4 @@
+main: () → () = λx ⟨
+	x: str = input();
+	! print(x);
+⟩;

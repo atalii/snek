@@ -42,7 +42,7 @@ data Value where
 -- + We don't have ENTER or LEAVE because functions are just part of the IR at a
 --   higher level,
 data Ins where
-    Builtin :: Label -> Loc -> Ins
+    Builtin :: Label -> Maybe Loc -> Ins
     Set :: Loc -> Value -> Ins
     StoreTuple :: Loc -> [Loc] -> Ins
     LoadLabel :: Loc -> Label -> Ins
@@ -159,8 +159,12 @@ compE :: Expr ReturnBehavior Ty -> CompilerM (Either CompError) ([Ins], [Symbol]
 compE (Snek.Ast.Call _ (Lookup _ (_,"print")) [arg]) = do
   (ins, syms, l) <- compE arg
   case l of
-    Just l' -> return (ins ++ [Builtin "snek_builtin_printStr" l'], syms, Nothing)
+    Just l' -> return (ins ++ [Builtin "snek_builtin_printStr" (Just l')], syms, Nothing)
     Nothing -> error "unreachable"
+
+compE (Snek.Ast.Call _ (Lookup _ (_,"input")) []) = do
+   r <- getFreshLoc
+   return ([Builtin "snek_builtin_input" Nothing, GetRet r], [], Just r)
 
 compE (Snek.Ast.Call ty target args) = do
   computeArgsData <- mapM compE args

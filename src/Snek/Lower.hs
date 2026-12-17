@@ -67,11 +67,15 @@ lowerFunction name ins =
     highestLoc (GetRet l) = l
     highestLoc (Ret) = 0
     highestLoc (PrintStr l) = l
-    highestLoc (Builtin _ l) = l
+    highestLoc (Builtin _ (Just l)) = l
+    highestLoc (Builtin _ Nothing) = 0
 
 lowerIns :: Ins -> LoweringM ()
 lowerIns (Builtin b l) = addText $ Text.unlines [
-  loadLocal "%rdi" l,
+  (case l of
+    Just l' -> loadLocal "%rdi" l'
+    Nothing -> ""),
+
   Text.concat ["\tcall ", b, "@PLT"]
   ]
 lowerIns (LoadLabel dst lbl) = addText $ Text.unlines [
