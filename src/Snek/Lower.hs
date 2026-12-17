@@ -58,7 +58,12 @@ lowerFunction name ins =
     highestLoc (AddInts dst src1 src2) = maximum [dst, src1, src2]
     highestLoc (MultInts dst src1 src2) = maximum [dst, src1, src2]
     highestLoc (ConcatStrs dst src1 src2) = maximum [dst, src1, src2]
-    highestLoc (Branch _ a b _ _) = max a b
+    highestLoc (CmpEq dst src1 src2) = maximum [dst, src1, src2]
+    highestLoc (CmpLt dst src1 src2) = maximum [dst, src1, src2]
+    highestLoc (LAnd dst src1 src2) = maximum [dst, src1, src2]
+    highestLoc (LOr dst src1 src2) = maximum [dst, src1, src2]
+    highestLoc (LNot dst src) = maximum [dst, src]
+    highestLoc (BranchZ l _ _) = l
     highestLoc (Jump _) = 0
     highestLoc (SetArg l) = l
     highestLoc (GetArg l) = l
@@ -70,6 +75,7 @@ lowerFunction name ins =
     highestLoc (PrintStr l) = l
     highestLoc (Builtin _ (Just l)) = l
     highestLoc (Builtin _ Nothing) = 0
+    highestLoc (IRLabel _) = 0
 
 lowerIns :: Ins -> LoweringM ()
 lowerIns (Builtin b l) = addText $ Text.unlines [
@@ -112,6 +118,49 @@ lowerIns (StoreTuple dst srcs) = addText $ Text.unlines $
       loadLocal "%rsi" l,
       "\tpushq %rsi"
       ]
+lowerIns (CmpEq dst lhs rhs) = addText $ Text.unlines $ [
+    loadLocal "%rdi" lhs,
+    loadLocal "%rsi" rhs,
+    "\txorq %rsi, %rdi",
+    "\ttestq %rdi, %rdi",
+    "\tsete %al",
+    "\tmovzx %al, %rax",
+    storeLocal dst "%rax"
+  ]
+lowerIns (CmpLt dst lhs rhs) = addText $ Text.unlines $ [
+    loadLocal "%rdi" lhs,
+    loadLocal "%rsi" rhs,
+    "\tsubq %rsi, %rdi",
+    "\tsetb %al",
+    "\tmovzx %al, %rax",
+    storeLocal dst "%rax"
+  ]
+lowerIns (LAnd dst lhs rhs) = addText $ Text.unlines $ [
+    loadLocal "%rdi" lhs,
+    loadLocal "%rsi" rhs,
+    "\tandq %rsi, %rdi",
+    storeLocal dst "%rdi"
+  ]
+lowerIns (LOr dst lhs rhs) = addText $ Text.unlines $ [
+    loadLocal "%rdi" lhs,
+    loadLocal "%rsi" rhs,
+    "\torq %rsi, %rdi",
+    storeLocal dst "%rdi"
+  ]
+lowerIns (LNot dst src) = addText $ Text.unlines $ [
+    loadLocal "%rdi" src,
+    "\tnegq %rdi",
+    storeLocal dst "%rdi"
+  ]
+lowerIns (BranchZ t tb fb) = addText $ Text.unlines $ [
+    loadLocal "%rdi" t,
+    "\ttestq %rdi, %rdi",
+    Text.concat ["\tjz ", fb],
+    Text.concat ["\tjmp ", tb]
+  ]
+
+lowerIns (IRLabel t) = addText $ Text.concat [t, ":\n"]
+
 lowerIns i = error $ "lowerIns: unimpl: " ++ show i
 
 lowerValue :: Text -> Value -> LoweringM ()

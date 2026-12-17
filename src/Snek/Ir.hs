@@ -18,7 +18,6 @@ import Debug.Trace (traceShowId)
 
 type Loc = Int
 type Label = Text
-data Comparison = LThan | Equal | GThan
 type SymbolEntry = Loc
 
 -- This is our... third Value type? (Counting the generic type's two
@@ -50,8 +49,13 @@ data Ins where
     Move :: Loc -> Loc -> Ins
     AddInts :: Loc -> Loc -> Loc -> Ins
     MultInts :: Loc -> Loc -> Loc -> Ins
+    LAnd :: Loc -> Loc -> Loc -> Ins
+    LOr :: Loc -> Loc -> Loc -> Ins
+    LNot :: Loc -> Loc -> Ins
+    CmpEq :: Loc -> Loc -> Loc -> Ins
+    CmpLt :: Loc -> Loc -> Loc -> Ins
     ConcatStrs :: Loc -> Loc  -> Loc -> Ins
-    Branch :: Comparison -> Loc -> Loc -> Label -> Label -> Ins
+    BranchZ :: Loc -> Label -> Label -> Ins
     Jump :: Label -> Ins
     SetArg :: Loc -> Ins
     GetArg :: Loc -> Ins
@@ -61,6 +65,7 @@ data Ins where
     GetRet :: Loc -> Ins
     Ret :: Ins
     PrintStr :: Loc -> Ins
+    IRLabel :: Label -> Ins
 
 -- Poorly named, but this stores a labeled part of an executable.
 data Symbol where
@@ -68,7 +73,6 @@ data Symbol where
     V :: Label -> Value -> Symbol
 
 deriving instance Show Value
-deriving instance Show Comparison
 deriving instance Show Ins
 deriving instance Show Symbol
 
@@ -134,6 +138,24 @@ compFn _ n arg stmts = do
 compSt :: Statement ReturnBehavior Ty -> CompilerM (Either CompError) ([Ins], [Symbol])
 compSt (Invoke _ e) = (\(ins, syms, _) -> (ins, syms)) <$> compE e
 
+compSt (Pass _) = return ([], [])
+
+compSt (Snek.Ast.Cond _ cond tb fb) = do
+  (condIns, condSyms, cond') <- compE cond
+  case cond' of
+    Just cond'' -> do
+      tb' <- mapM compSt tb
+      let tbIns = concat $ map fst tb'
+      let tbSyms = concat $ map snd tb'
+      fb' <- mapM compSt fb
+      let fbIns = concat $ map fst fb'
+      let fbSyms = concat $ map snd fb'
+      tbLabel <- getFreshLbl
+      fbLabel <- getFreshLbl
+      return (condIns ++ [BranchZ cond'' tbLabel fbLabel, IRLabel tbLabel] ++ tbIns ++ [IRLabel fbLabel] ++ fbIns,
+          condSyms ++ tbSyms ++ fbSyms)
+    Nothing -> error "unreachable"
+
 compSt (Snek.Ast.Declare _ (_, n) _ e) = do
   (ins, syms, loc) <- compE e
   case loc of
@@ -167,6 +189,7 @@ compE (Snek.Ast.Call _ (Lookup _ (_,"print")) [arg]) = do
   where
     pickFunction TyInt = return "snek_builtin_printInt"
     pickFunction TyStr = return "snek_builtin_printStr"
+    pickFunction TyBool = return "snek_builtin_printBool"
     pickFunction t = lift $ Left $ E $ "Can't print: " `Text.append` Text.show t
 
 compE (Snek.Ast.Call _ (Lookup _ (_,"input")) []) = do
@@ -248,6 +271,52 @@ compE (Snek.Ast.Expn TyInt lhsE rhsE) = do
         GetRet result
         ], lhsSyms ++ rhsSyms, Just result)
     _ -> error "unreachable"
+
+compE (Snek.Ast.CmpEq _ lhsE rhsE) = do
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
+    (Just lhs', Just rhs') -> do
+      r <- getFreshLoc
+      return (lhsIns ++ rhsIns ++ [Snek.Ir.CmpEq r lhs' rhs'], lhsSyms ++ rhsSyms, Just r)
+    _ -> error "unreachable"
+
+compE (Snek.Ast.CmpLt _ lhsE rhsE) = do
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
+    (Just lhs', Just rhs') -> do
+      r <- getFreshLoc
+      return (lhsIns ++ rhsIns ++ [Snek.Ir.CmpLt r lhs' rhs'], lhsSyms ++ rhsSyms, Just r)
+    _ -> error "unreachable"
+
+-- I'm copy-pasting this kind of thing. Just for time pressure—otherwise there's an easy abstraction here for binops.
+compE (Snek.Ast.And _ lhsE rhsE) = do
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
+    (Just lhs', Just rhs') -> do
+      result <- getFreshLoc
+      return (lhsIns ++ rhsIns ++ [LAnd lhs' rhs' result], lhsSyms ++ rhsSyms, Just result)
+    _ -> error "unreachable"
+
+-- I'm copy-pasting this kind of thing. Just for time pressure—otherwise there's an easy abstraction here for binops.
+compE (Snek.Ast.Or _ lhsE rhsE) = do
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
+    (Just lhs', Just rhs') -> do
+      result <- getFreshLoc
+      return (lhsIns ++ rhsIns ++ [LOr lhs' rhs' result], lhsSyms ++ rhsSyms, Just result)
+    _ -> error "unreachable"
+
+compE (Snek.Ast.Not _ e) = do
+  (eIns, eSyms, e') <- compE e
+  case e' of
+    Just e'' -> do
+      r <- getFreshLoc
+      return (eIns ++ [LNot e'' r], eSyms, Just r)
+    Nothing -> error "unreachable"
 
 -- A 1-tuple is identical to its containee.
 compE (Snek.Ast.MkTuple _ [e]) = compE e

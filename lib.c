@@ -14,6 +14,11 @@ void snek_builtin_printInt(uint64_t in)
     printf("%lu\n", in);
 }
 
+void snek_builtin_printBool(uint64_t in)
+{
+    printf("%s\n", in ? "true" : "false");
+}
+
 char *snek_builtin_input(void)
 {
     char *buf = NULL;
