@@ -25,3 +25,15 @@ char *snek_builtin_input(void)
 
     return buf;
 }
+
+uint64_t snek_builtin_expn(uint64_t *b)
+{
+    uint64_t base = b[0];
+    uint64_t expn = b[1];
+
+    for (uint64_t i = 0; i < expn; i++) {
+        base *= base;
+    }
+
+    return base;
+}

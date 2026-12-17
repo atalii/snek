@@ -56,6 +56,7 @@ lowerFunction name ins =
     highestLoc (FindLabel l _) = l
     highestLoc (Move dst src) = max dst src
     highestLoc (AddInts dst src1 src2) = maximum [dst, src1, src2]
+    highestLoc (MultInts dst src1 src2) = maximum [dst, src1, src2]
     highestLoc (ConcatStrs dst src1 src2) = maximum [dst, src1, src2]
     highestLoc (Branch _ a b _ _) = max a b
     highestLoc (Jump _) = 0
@@ -95,6 +96,12 @@ lowerIns (AddInts lhs rhs dst) = addText $ Text.unlines
     loadLocal "%rsi" rhs,
     "\taddq %rdi, %rsi",
     storeLocal dst "%rsi"
+  ]
+lowerIns (MultInts lhs rhs dst) = addText $ Text.unlines
+  [ loadLocal "%rdi" lhs,
+    loadLocal "%rax" rhs,
+    "\tmulq %rsi",
+    storeLocal dst "%rax"
   ]
 lowerIns (SetArg l) = addText $ Text.unlines [loadLocal "%rdi" l]
 lowerIns (GetArg l) = addText $ Text.unlines ["movq (%rdi), %rdi", storeLocal l "%rdi"]

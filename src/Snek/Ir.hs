@@ -49,6 +49,7 @@ data Ins where
     FindLabel :: Loc -> Label -> Ins
     Move :: Loc -> Loc -> Ins
     AddInts :: Loc -> Loc -> Loc -> Ins
+    MultInts :: Loc -> Loc -> Loc -> Ins
     ConcatStrs :: Loc -> Loc  -> Loc -> Ins
     Branch :: Comparison -> Loc -> Loc -> Label -> Label -> Ins
     Jump :: Label -> Ins
@@ -223,6 +224,33 @@ compE (Snek.Ast.Add TyInt lhsE rhsE) = do
       result <- getFreshLoc
       return (lhsIns ++ rhsIns ++ [AddInts lhs' rhs' result], lhsSyms ++ rhsSyms, Just result)
     _ -> lift $ Left $ E $ "Did you typecheck? Adding without operands: " `append` (Text.show lhs)
+
+compE (Snek.Ast.Mult TyInt lhsE rhsE) = do
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
+    (Just lhs', Just rhs') -> do
+      result <- getFreshLoc
+      return (lhsIns ++ rhsIns ++ [MultInts lhs' rhs' result], lhsSyms ++ rhsSyms, Just result)
+    _ -> lift $ Left $ E $ "Did you typecheck? Adding without operands: " `append` (Text.show lhs)
+
+compE (Snek.Ast.Expn TyInt lhsE rhsE) = do
+  (lhsIns, lhsSyms, lhs) <- compE lhsE
+  (rhsIns, rhsSyms, rhs) <- compE rhsE
+  case (lhs, rhs) of
+    (Just lhs', Just rhs') -> do
+      args <- getFreshLoc
+      result <- getFreshLoc
+      return (lhsIns ++ rhsIns ++ [
+        StoreTuple args [lhs', rhs'],
+        SetArg args,
+        Builtin "snek_builtin_expn" (Just args),
+        GetRet result
+        ], lhsSyms ++ rhsSyms, Just result)
+    _ -> error "unreachable"
+
+-- A 1-tuple is identical to its containee.
+compE (Snek.Ast.MkTuple _ [e]) = compE e
 
 compE e = lift $ Left $ E $ "Can't compile expression: " `append` (Text.show e)
 eatLiteral :: Literal vs ve -> Either CompError Value
