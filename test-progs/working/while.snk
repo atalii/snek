@@ -9,8 +9,6 @@ countfrom: int → int = λx ⟨
   100;
 ⟩;
 
-# Note that the execution on this one is buggy, returning from the while loop
-# doesn't seem to return from the function.
 main: () → () = λx ⟨
   ! print(countfrom(0));
 ⟩;

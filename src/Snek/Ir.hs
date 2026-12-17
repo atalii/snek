@@ -156,6 +156,13 @@ compSt (Snek.Ast.Cond _ cond tb fb) = do
           condSyms ++ tbSyms ++ fbSyms)
     Nothing -> error "unreachable"
 
+compSt (Snek.Ast.Assign _ (_, n) e) = do
+  (ins, syms, src) <- compE e
+  dst <- gets $ findVar n
+  case (dst, src) of
+    (Just dst', Just src') -> return (ins ++ [Move dst' src'], syms)
+    _ -> error "unreachable"
+
 compSt (Snek.Ast.Declare _ (_, n) _ e) = do
   (ins, syms, loc) <- compE e
   case loc of
@@ -171,9 +178,22 @@ compSt (Snek.Ast.Return _ e) = do
       return (ins ++ [SetRet loc', Ret], syms)
     Nothing -> lift $ Left $ E $ "Did you typecheck? Return without a value: " `Text.append` Text.show e
 
-compSt s = lift $ Left $ E $ "Can't compile statement: " `append` (Text.show s)
+compSt (Snek.Ast.WhileLoop _ cond body) = do
+  (condIns, condSyms, condLoc) <- compE cond
+  case condLoc of
+    Just condLoc' -> do
+      body' <- mapM compSt body
+      let bodyIns = concat $ map fst body'
+      let bodySyms = concat $ map snd body'
+      check <- getFreshLbl
+      loopBody <- getFreshLbl
+      out <- getFreshLbl
+      return (
+          [Jump check, IRLabel loopBody] ++ bodyIns ++ [IRLabel check] ++ condIns ++ [BranchZ condLoc' loopBody out, IRLabel out],
+          condSyms ++ bodySyms)
+    Nothing -> error "unreachable"
 
--- Comile an expression. Return new symbols, instructions that need to be run,
+-- Compile an expression. Return new symbols, instructions that need to be run,
 -- and, additionally, where we can find the result of the expression if it
 -- exists.
 compE :: Expr ReturnBehavior Ty -> CompilerM (Either CompError) ([Ins], [Symbol], Maybe Loc)
@@ -225,7 +245,7 @@ compE (Snek.Ast.Use _ l) = do
   return ([LoadLabel loc lbl], [V lbl v], Just loc)
 
 compE (Snek.Ast.Lookup _ (_, n)) = do
-  loc <- gets findVar
+  loc <- gets $ findVar n
   -- Messy, should be monadic.
   case loc of
     Just l -> return ([], [], Just l)
@@ -233,11 +253,6 @@ compE (Snek.Ast.Lookup _ (_, n)) = do
       l <- getFreshLoc
       isFunc <- elem n <$> gets fns
       return $ if isFunc then  ([FindLabel l n], [], Just l) else ([LoadLabel l n], [], Just l)
-  where
-    findVar state = findVar' $ scope state
-    findVar' [] = Nothing
-    findVar' ((x, l):_) | x == n = Just l
-    findVar' (_:xs) = findVar' xs
 
 compE (Snek.Ast.Add TyInt lhsE rhsE) = do
   (lhsIns, lhsSyms, lhs) <- compE lhsE
@@ -322,6 +337,14 @@ compE (Snek.Ast.Not _ e) = do
 compE (Snek.Ast.MkTuple _ [e]) = compE e
 
 compE e = lift $ Left $ E $ "Can't compile expression: " `append` (Text.show e)
+
+findVar :: Text -> CompilerState -> Maybe SymbolEntry
+findVar n state = findVar' $ scope state
+  where
+    findVar' [] = Nothing
+    findVar' ((x, l):_) | x == n = Just l
+    findVar' (_:xs) = findVar' xs
+
 eatLiteral :: Literal vs ve -> Either CompError Value
 eatLiteral (_, Snek.Ast.IntegerV i) = return $ Int i
 eatLiteral (_, Snek.Ast.StrV s) = return $ Str s

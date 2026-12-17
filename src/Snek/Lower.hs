@@ -158,6 +158,12 @@ lowerIns (BranchZ t tb fb) = addText $ Text.unlines $ [
     Text.concat ["\tjz ", fb],
     Text.concat ["\tjmp ", tb]
   ]
+lowerIns (Jump l) = addText $ Text.concat ["\tjmp ", l, "\n"]
+
+lowerIns (Move dst src) = addText $ Text.unlines $ [
+  loadLocal "%rdi" src,
+  storeLocal dst "%rdi"
+  ]
 
 lowerIns (IRLabel t) = addText $ Text.concat [t, ":\n"]
 
