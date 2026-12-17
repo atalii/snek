@@ -14,6 +14,7 @@ import qualified Data.List
 import Snek.Util (fst3, snd3, third)
 import Data.Maybe (catMaybes)
 import Control.Exception (Exception)
+import Debug.Trace (traceShowId)
 
 type Loc = Int
 type Label = Text
@@ -41,6 +42,7 @@ data Value where
 -- + We don't have ENTER or LEAVE because functions are just part of the IR at a
 --   higher level,
 data Ins where
+    Builtin :: Label -> Loc -> Ins
     Set :: Loc -> Value -> Ins
     StoreTuple :: Loc -> [Loc] -> Ins
     LoadLabel :: Loc -> Label -> Ins
@@ -57,6 +59,7 @@ data Ins where
     SetRet :: Loc -> Ins
     GetRet :: Loc -> Ins
     Ret :: Ins
+    PrintStr :: Loc -> Ins
 
 -- Poorly named, but this stores a labeled part of an executable.
 data Symbol where
@@ -151,6 +154,14 @@ compSt s = lift $ Left $ E $ "Can't compile statement: " `append` (Text.show s)
 -- and, additionally, where we can find the result of the expression if it
 -- exists.
 compE :: Expr ReturnBehavior Ty -> CompilerM (Either CompError) ([Ins], [Symbol], Maybe Loc)
+
+-- LOL—Overload resolution should prob happen. Also snek_builtin_* should be an illegal name for uesrs. but whatever
+compE (Snek.Ast.Call _ (Lookup _ (_,"print")) [arg]) = do
+  (ins, syms, l) <- compE arg
+  case l of
+    Just l' -> return (ins ++ [Builtin "snek_builtin_printStr" l'], syms, Nothing)
+    Nothing -> error "unreachable"
+
 compE (Snek.Ast.Call ty target args) = do
   computeArgsData <- mapM compE args
   let computeArgsIns = concat $ map fst3 computeArgsData
@@ -161,7 +172,7 @@ compE (Snek.Ast.Call ty target args) = do
   let setupIns = if null args then []
         else computeArgsIns ++ [StoreTuple argsLoc computeArgsLocs, SetArg argsLoc]
 
-  (targetIns, targetSyms, targetLoc) <- compE target
+  (targetIns, targetSyms, targetLoc) <- compE (traceShowId target)
   (callIns, callSyms) <- case targetLoc of
     Nothing -> lift $ Left $ E $ "Did you typecheck? No valid calling target at: " `append` (Text.show target)
     Just loc -> return (targetIns ++ setupIns ++ [Snek.Ir.Call loc], computeArgsSyms ++ targetSyms)
