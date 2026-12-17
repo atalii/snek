@@ -14,7 +14,6 @@ import qualified Data.List
 import Snek.Util (fst3, snd3, third)
 import Data.Maybe (catMaybes)
 import Control.Exception (Exception)
-import Debug.Trace (traceShowId)
 
 type Loc = Int
 type Label = Text
@@ -227,7 +226,7 @@ compE (Snek.Ast.Call ty target args) = do
   let setupIns = if null args then []
         else computeArgsIns ++ [StoreTuple argsLoc computeArgsLocs, SetArg argsLoc]
 
-  (targetIns, targetSyms, targetLoc) <- compE (traceShowId target)
+  (targetIns, targetSyms, targetLoc) <- compE target
   (callIns, callSyms) <- case targetLoc of
     Nothing -> lift $ Left $ E $ "Did you typecheck? No valid calling target at: " `append` (Text.show target)
     Just loc -> return (targetIns ++ setupIns ++ [Snek.Ir.Call loc], computeArgsSyms ++ targetSyms)
