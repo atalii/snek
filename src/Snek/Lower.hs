@@ -48,7 +48,7 @@ lowerFunction name ins =
     epilogue = Text.unlines ["\tleave", "\tret"]
   in addText prologue >> mapM_ lowerIns ins >> addText epilogue
   where
-    stackSize = 8 * (maximum (map highestLoc ins) + 1) -- + 1 bc zero-indexed!
+    stackSize = 8 * (maximum (0:(map highestLoc ins)) + 1) -- + 1 bc zero-indexed!
     highestLoc :: Ins -> Int
     highestLoc (Set l _) = l
     highestLoc (StoreTuple l ls) = maximum (l:ls)
