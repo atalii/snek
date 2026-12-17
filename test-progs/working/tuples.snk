@@ -2,6 +2,6 @@ f: str → int × str = λx ⟨ (1, x); ⟩;
 
 main: () → () = λx ⟨
   x: int × int = (1, 2);
-  ! print(x);
-  ! print(f("okay"));
+  ! print(x↓0);
+  ! print((f("okay"))↓1);
 ⟩;

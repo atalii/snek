@@ -113,6 +113,7 @@ getValue (Call _ f args) =
 getValue (MkTuple _ []) = return $ NoneV
 getValue (MkTuple _ [x]) = getValue x
 getValue (MkTuple _ (a : b : rest)) = liftA3 Tuple (getValue a) (getValue b) (mapM getValue rest)
+getValue _ = error "unimpl"
 
 substS :: Name -> Name -> Statement vs ve -> Statement vs ve
 substS m n (Assign v l f) | (Snek.Ast.get m) == (Snek.Ast.get l) = Assign v n $ substE m n f
@@ -141,6 +142,7 @@ substE m n (Fn v l b) | (Snek.Ast.get m) /= (Snek.Ast.get l) = Fn v l (Prelude.m
 substE _ _ (Fn v m b) = Fn v m b
 substE m n (Call v f gs) = Call v (substE m n f) (Prelude.map (substE m n) gs)
 substE m n (MkTuple v vs) = MkTuple v $ Prelude.map (substE m n) vs
+substE _ _ _ = error "unimpl"
 
 addVs :: Value vs ve -> Value vs ve -> StateT (EvalState vs ve) IO (Value vs ve)
 addVs (IntegerV lhs) (IntegerV rhs) = return $ IntegerV $ lhs + rhs

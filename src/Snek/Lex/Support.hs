@@ -36,6 +36,7 @@ data Token
   | TokStr
   | Colon
   | Arrow
+  | DArrow
   | Bang
   deriving (Eq, Show)
 

@@ -46,6 +46,7 @@ import Snek.Ast
   'str' { TokStr }
   ':' { Colon }
   '→' { Arrow }
+  '↓' { DArrow }
   '!' { Bang }
 
 %%
@@ -104,8 +105,11 @@ neg : fn { $1 }
 fn : 'λ' IDENT '⟨' block '⟩' { Fn () (Loc { line = 0, column = 0} , $2) $4 }
    | call { $1 }
 
-call : leaf '(' exprList ')' { Call () $1 $3 }
-     | leaf { $1 }
+call : tupleIdx '(' exprList ')' { Call () $1 $3 }
+     | tupleIdx { $1 }
+
+tupleIdx : leaf '↓' INT { TupleIdx () $1 $3 }
+         | leaf { $1 }
 
 leaf : STR { Use () (Loc { line = 0, column = 0 }, (StrV $1)) }
      | INT { Use () (Loc { line = 0, column = 0 }, (IntegerV $1)) }

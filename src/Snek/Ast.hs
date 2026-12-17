@@ -92,6 +92,7 @@ data Expr vs ve
   | Fn ve Name (Block vs ve)
   | Call ve (Expr vs ve) (Args vs ve)
   | MkTuple ve (Args vs ve)
+  | TupleIdx ve (Expr vs ve) Integer
   deriving (Show)
 
 getVe :: Expr vs ve -> ve
@@ -109,6 +110,7 @@ getVe (Not ve _) = ve
 getVe (Fn ve _ _) = ve
 getVe (Call ve _ _) = ve
 getVe (MkTuple ve _) = ve
+getVe (TupleIdx ve _ _) = ve
 
 getVs :: Statement vs ve -> vs
 getVs (Assign vs _ _) = vs

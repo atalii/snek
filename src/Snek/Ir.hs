@@ -44,6 +44,7 @@ data Ins where
     Builtin :: Label -> Maybe Loc -> Ins
     Set :: Loc -> Value -> Ins
     StoreTuple :: Loc -> [Loc] -> Ins
+    LoadTuple :: Loc -> Loc -> Int -> Ins
     LoadLabel :: Loc -> Label -> Ins
     FindLabel :: Loc -> Label -> Ins
     Move :: Loc -> Loc -> Ins
@@ -334,7 +335,22 @@ compE (Snek.Ast.Not _ e) = do
     Nothing -> error "unreachable"
 
 -- A 1-tuple is identical to its containee.
+compE (Snek.Ast.MkTuple _ []) = error "unreachable"
 compE (Snek.Ast.MkTuple _ [e]) = compE e
+compE (Snek.Ast.MkTuple _ tups) = do
+  computeArgsData <- mapM compE tups
+  let tupsIns = concat $ map fst3 computeArgsData
+  let tupsSyms = concat $ map snd3 computeArgsData
+  let tupsLocs = catMaybes $ map third computeArgsData
+  l <- getFreshLoc
+  return $ (tupsIns ++ [StoreTuple l tupsLocs], tupsSyms, Just l)
+
+compE (Snek.Ast.TupleIdx _ tE i) = do
+  (tIns, tSym, tLoc) <- compE tE
+  dst <- getFreshLoc
+  case tLoc of
+    Just t' -> return (tIns ++ [LoadTuple dst t' (fromInteger i)], tSym, Just dst)
+    Nothing -> error "unreachable"
 
 compE e = lift $ Left $ E $ "Can't compile expression: " `append` (Text.show e)
 

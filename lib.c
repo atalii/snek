@@ -42,3 +42,12 @@ uint64_t snek_builtin_expn(uint64_t *b)
 
     return base;
 }
+
+uint64_t *snek_builtin_allocTuple(uint64_t n)
+{
+    uint64_t *r = calloc(n, 8);
+    if (!r) {
+        abort();
+    }
+    return r;
+}

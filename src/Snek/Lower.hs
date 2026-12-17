@@ -52,6 +52,7 @@ lowerFunction name ins =
     highestLoc :: Ins -> Int
     highestLoc (Set l _) = l
     highestLoc (StoreTuple l ls) = maximum (l:ls)
+    highestLoc (LoadTuple l t _) = max l t
     highestLoc (LoadLabel l _) = l
     highestLoc (FindLabel l _) = l
     highestLoc (Move dst src) = max dst src
@@ -110,14 +111,27 @@ lowerIns (MultInts lhs rhs dst) = addText $ Text.unlines
     storeLocal dst "%rax"
   ]
 lowerIns (SetArg l) = addText $ Text.unlines [loadLocal "%rdi" l]
-lowerIns (GetArg l) = addText $ Text.unlines ["movq (%rdi), %rdi", storeLocal l "%rdi"]
-lowerIns (StoreTuple dst srcs) = addText $ Text.unlines $
-  [ "\tleaq -8(%rsp), %rdi\n" ] ++ map pushVal srcs ++ [ storeLocal dst "%rdi" ]
+lowerIns (GetArg l) = addText $ Text.unlines ["\tmovq (%rdi), %rdi", storeLocal l "%rdi"]
+lowerIns (StoreTuple dst srcs) = addText $ Text.unlines $ [
+  Text.concat ["\tmovq $", Text.show (length srcs), ", %rdi"],
+  "call snek_builtin_allocTuple@PLT",
+  "xorq %rdi, %rdi"
+  ] ++ storeValues srcs ++ [
+  storeLocal dst "%rax"
+  ]
   where
-    pushVal l = Text.unlines [
-      loadLocal "%rsi" l,
-      "\tpushq %rsi"
-      ]
+    storeValues [] = []
+    storeValues (x:xs) = (Text.unlines [
+      loadLocal "%rsi" x,
+      "\tmovq %rsi, (%rax, %rdi, 8)",
+      "\tincq %rdi"
+      ]):(storeValues xs)
+lowerIns (LoadTuple dst src idx) = addText $ Text.unlines $
+  [ loadLocal "%rdi" src,
+    Text.concat ["\tmovq $", Text.show idx, ", %rsi"],
+    "\tmovq (%rdi, %rsi, 8), %rdi",
+    storeLocal dst "%rdi"
+  ]
 lowerIns (CmpEq dst lhs rhs) = addText $ Text.unlines $ [
     loadLocal "%rdi" lhs,
     loadLocal "%rsi" rhs,

@@ -209,6 +209,18 @@ typecheckE delta gamma (MkTuple _ args) = do
   args' <- mapM (typecheckE delta gamma) args
   let ty' = tyListToTy $ Prelude.map getVe args'
   return $ MkTuple ty' args'
+typecheckE delta gamma (TupleIdx _ e idx) = do
+  e' <- typecheckE delta gamma e
+  let ty = getVe e'
+  case (ty, idx) of
+    (p@(Prod _ _), n) -> return $ TupleIdx (getNthProd p n) e' idx
+    (_, 0) -> return e'
+    _ -> Left BadCall
+  where
+    getNthProd (Prod t _) 0 = t
+    getNthProd t 0 = t
+    getNthProd (Prod _ r) n = getNthProd r (n - 1)
+    getNthProd _ _ = error "not how tuples work"
 
 eitherRb :: ReturnBehavior -> ReturnBehavior -> Either Problem ReturnBehavior
 eitherRb NoRet NoRet = Right NoRet
