@@ -159,8 +159,14 @@ compE :: Expr ReturnBehavior Ty -> CompilerM (Either CompError) ([Ins], [Symbol]
 compE (Snek.Ast.Call _ (Lookup _ (_,"print")) [arg]) = do
   (ins, syms, l) <- compE arg
   case l of
-    Just l' -> return (ins ++ [Builtin "snek_builtin_printStr" (Just l')], syms, Nothing)
+    Just l' -> do
+      fn <- pickFunction $ Snek.Ast.getVe arg
+      return (ins ++ [Builtin fn (Just l')], syms, Nothing)
     Nothing -> error "unreachable"
+  where
+    pickFunction TyInt = return "snek_builtin_printInt"
+    pickFunction TyStr = return "snek_builtin_printStr"
+    pickFunction t = lift $ Left $ E $ "Can't print: " `Text.append` Text.show t
 
 compE (Snek.Ast.Call _ (Lookup _ (_,"input")) []) = do
    r <- getFreshLoc

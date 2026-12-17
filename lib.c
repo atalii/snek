@@ -2,10 +2,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
-void snek_builtin_printStr(char *out)
+void snek_builtin_printStr(char *in)
 {
-    puts(out);
+    puts(in);
+}
+
+void snek_builtin_printInt(uint64_t in)
+{
+    printf("%lu\n", in);
 }
 
 char *snek_builtin_input(void)
